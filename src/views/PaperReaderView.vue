@@ -113,7 +113,7 @@ import CloudTtsConfig from '../components/CloudTtsConfig.vue'
 import SapiVoiceSelect from '../components/SapiVoiceSelect.vue'
 import { sapiPlatform } from '../services/sapiTts'
 import QwenVoiceRow from '../components/QwenVoiceRow.vue'
-import { localVoiceExperimental, localVoiceOffered, localVoiceReady } from '../services/localLlm'
+import { localVoiceExperimental, localVoiceReady } from '../services/localLlm'
 import {
   dispatchPdfReaderShortcut,
   getPdfShortcutHelpRows,
@@ -129,7 +129,6 @@ import { useStealth } from '../composables/useStealth'
 import { setWindowFullscreen, windowChrome } from '../services/windowChrome'
 import { stealthBackground, stealthColors, stealthInkMatrix, stealthPdfColors } from '../services/stealth'
 import StealthStrip from '../components/StealthStrip.vue'
-import { edgeTtsOffered } from '../services/distribution'
 
 const route = useRoute()
 const router = useRouter()
@@ -3942,6 +3941,8 @@ onMounted(async () => {
   document.addEventListener('visibilitychange', resetAutoScrollClock)
   // 匿名使用统计: 今天打开过书 (每天一次, 设置 → 隐私 可关闭)
   void pingUsage(true)
+  // 听书面板去掉了引擎切换 (2026-12-29 用户要求): 能用在线语音时固定用在线语音
+  if (edgeAvailable() && settings.ttsEngine !== 'edge') settings.ttsEngine = 'edge'
   window.addEventListener('keydown', handleKeydown)
   document.addEventListener('fullscreenchange', onFullscreenChange)
   document.addEventListener('webkitfullscreenchange', onFullscreenChange as EventListener)
@@ -5245,16 +5246,6 @@ onBeforeUnmount(() => {
           :label="t('tts.rate')"
           :value-text="rateText(settings.ttsRate)"
         />
-      </div>
-      <div v-if="edgeAvailable()" class="tts-row">
-        <label>{{ t('tts.engine') }}</label>
-        <div class="seg" style="flex: 1">
-          <button v-if="edgeTtsOffered()" :class="{ active: settings.ttsEngine === 'edge' }" @click="settings.ttsEngine = 'edge'; resetEdgeFailure()">{{ t('tts.engineEdge') }}</button>
-          <button v-if="localVoiceOffered()" :class="{ active: settings.ttsEngine === 'qwen' }" :title="t(localVoiceExperimental() ? 'tts.engineQwenTitleQtts' : 'tts.engineQwenTitle')" @click="settings.ttsEngine = 'qwen'; resetEdgeFailure()">{{ t('tts.engineLocal') }}</button>
-          <button :class="{ active: settings.ttsEngine === 'system' }" @click="settings.ttsEngine = 'system'">{{ t('tts.engineSystem') }}</button>
-          <button :class="{ active: settings.ttsEngine === 'cloud' }" :title="t('tts.engineCloudTitle')" @click="settings.ttsEngine = 'cloud'; resetEdgeFailure()">{{ t('tts.engineCloud') }}</button>
-          <button v-if="sapiPlatform()" :class="{ active: settings.ttsEngine === 'sapi' }" :title="t('tts.engineSapiTitle')" @click="settings.ttsEngine = 'sapi'; resetEdgeFailure()">{{ t('tts.engineSapi') }}</button>
-        </div>
       </div>
       <ListenNetworkOption v-if="edgeAvailable() && (settings.ttsEngine === 'edge' || settings.ttsEngine === 'cloud')" />
       <div v-if="edgeAvailable() && settings.ttsEngine === 'edge'" class="tts-row">

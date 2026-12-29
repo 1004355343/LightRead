@@ -43,7 +43,8 @@ import { mediaKeyCommand } from '../services/listenMediaKeys'
 import { nativeMediaControls, onMediaControlsButton, syncMediaControls, type MediaControlsAction } from '../services/systemMediaControls'
 import { SentenceCursor, loadListenBookmark, saveListenBookmark, agoBucket, bookmarkQuote, bookmarkSnippet, type CursorPos, type ListenBookmark } from '../services/readAloud'
 import { readingArea, followTarget, jumpLine, isOnScreen, followHeld, scrollMotion, prefersReducedMotion, type Area } from '../services/readingFocus'
-import { EDGE_VOICES, edgeAvailable } from '../services/edgeTts'
+import { EDGE_VOICES, DEFAULT_EDGE_VOICE, edgeAvailable, edgeSynthesize } from '../services/edgeTts'
+import { ChapterAheadCache } from '../services/listenAhead'
 import ListenNetworkOption from '../components/ListenNetworkOption.vue'
 import CloudTtsConfig from '../components/CloudTtsConfig.vue'
 import { cloudErrorCode, cloudErrorTextKey } from '../services/cloudTts'
@@ -51,7 +52,7 @@ import { LISTEN_RATE_SOURCE, listenVoiceSources } from '../services/listenVoiceS
 import SapiVoiceSelect from '../components/SapiVoiceSelect.vue'
 import { sapiPlatform } from '../services/sapiTts'
 import QwenVoiceRow from '../components/QwenVoiceRow.vue'
-import { localVoiceExperimental, localVoiceOffered, localVoiceReady } from '../services/localLlm'
+import { localVoiceExperimental, localVoiceReady } from '../services/localLlm'
 import LevelSlider from '../components/LevelSlider.vue'
 import { useReadingTimer } from '../composables/useReadingTimer'
 import { usePortraitView } from '../composables/usePortraitView'
@@ -119,7 +120,6 @@ import NotesImportButton from '../components/NotesImportButton.vue'
 import NotesExportDialog from '../components/NotesExportDialog.vue'
 import QuoteCardDialog from '../components/QuoteCardDialog.vue'
 import { vAutofocus } from '../directives/autofocus'
-import { edgeTtsOffered } from '../services/distribution'
 
 const route = useRoute()
 const router = useRouter()
@@ -1933,6 +1933,7 @@ async function startTTS(from: ListenFrom = 'auto') {
   resetEdgeFailure()
   // 提前缓存让出引擎; 已缓存的照用
   aheadCache.stop()
+  chapterAhead.stop()
   const point = await listenStartPoint(from)
   if (!point) return
   const { index, pos } = point
@@ -2185,6 +2186,48 @@ onBeforeUnmount(() => {
     toast(t('tts.aheadStoppedLeaving', { n: done }))
   }
 })
+
+// ---- 提前缓存 N 章 (在线语音, 2026-12-29 用户要求): 不听的时候把后面 N 章合成好存进本地缓存 ----
+const AHEAD_CHAPTERS_MIN = 1
+const AHEAD_CHAPTERS_MAX = 50
+const chapterAhead = new ChapterAheadCache(() => { aheadTick.value++ })
+const chapterAheadOffered = computed(() => edgeAvailable() && settings.ttsEngine === 'edge')
+const chapterAheadRunning = computed(() => { void aheadTick.value; return chapterAhead.running })
+const chapterAheadDone = computed(() => { void aheadTick.value; return chapterAhead.done })
+const chapterAheadTotal = computed(() => { void aheadTick.value; return chapterAhead.total })
+function setAheadChapters(event: Event) {
+  const input = event.target as HTMLInputElement
+  const n = Math.round(Number(input.value))
+  if (Number.isFinite(n)) settings.ttsAheadChapters = Math.min(AHEAD_CHAPTERS_MAX, Math.max(AHEAD_CHAPTERS_MIN, n))
+  input.value = String(settings.ttsAheadChapters)
+}
+async function toggleChapterAhead() {
+  if (chapterAhead.running) { chapterAhead.stop(); return }
+  if (!view || view.isFixedLayout || ttsState.value !== 'stopped' || !chapterAheadOffered.value) return
+  const point = await listenStartPoint('auto')
+  if (!point || ttsState.value !== 'stopped') return
+  // 音色与语速固定为此刻的设置: 缓存按它们区分, 中途改了会停下重新缓存
+  const voice = settings.edgeVoice || DEFAULT_EDGE_VOICE
+  const rate = settings.ttsRate
+  const ok = chapterAhead.start({
+    feed: makeFeed(point.index, point.pos, false),
+    chapters: settings.ttsAheadChapters,
+    rate,
+    warm: text => edgeSynthesize(text, voice, rate),
+  })
+  if (!ok) toast(t('tts.aheadUnavailable'), 'error')
+}
+watch(chapterAheadRunning, (now, was) => {
+  if (!was || now) return
+  // 只有自然做完才报「已缓存 N 章」; 手动停止 / 开始听书让出时安静收起
+  if (chapterAhead.failed) toast(t('tts.aheadChaptersFailed'), 'error', 5000)
+  else if (chapterAhead.done > 0 && chapterAhead.done === chapterAhead.total) toast(t('tts.aheadChaptersDone', { n: chapterAhead.done }))
+})
+// 换音色 / 语速 / 引擎后, 之前缓存的块对不上了: 停下 (已缓存的保留)
+watch(() => `${settings.edgeVoice}|${settings.ttsRate}|${settings.ttsEngine}`, () => {
+  if (chapterAhead.running) chapterAhead.stop()
+})
+onBeforeUnmount(() => { chapterAhead.stop() })
 
 // 换音色 / 倍速 / 引擎: 从正在读的这一句开头按新设置重读 (拖语速滑条时停手 0.4 秒再重读一次);
 // 暂停中改的, 继续时从这句开头读
@@ -3243,6 +3286,8 @@ onMounted(async () => {
   window.addEventListener('keydown', handleKeydown)
   document.addEventListener('fullscreenchange', syncFullscreenState)
   showBars(true)
+  // 听书面板去掉了引擎切换 (2026-12-29 用户要求): 能用在线语音时固定用在线语音
+  if (edgeAvailable() && settings.ttsEngine !== 'edge') settings.ttsEngine = 'edge'
   try {
     const storage = await getStorage()
     meta.value = await storage.getBook(bookId)
@@ -3883,16 +3928,6 @@ onBeforeUnmount(() => {
         <label>{{ t('tts.sleep') }}</label>
         <SleepControls :mode="sleepMode" chapter @select="setSleep" />
       </div>
-      <div v-if="edgeAvailable()" class="tts-row">
-        <label>{{ t('tts.engine') }}</label>
-        <div class="seg" style="flex: 1">
-          <button v-if="edgeTtsOffered()" :class="{ active: settings.ttsEngine === 'edge' }" @click="settings.ttsEngine = 'edge'; resetEdgeFailure()">{{ t('tts.engineEdge') }}</button>
-          <button v-if="localVoiceOffered()" :class="{ active: settings.ttsEngine === 'qwen' }" :title="t(localVoiceExperimental() ? 'tts.engineQwenTitleQtts' : 'tts.engineQwenTitle')" @click="settings.ttsEngine = 'qwen'; resetEdgeFailure()">{{ t('tts.engineLocal') }}</button>
-          <button :class="{ active: settings.ttsEngine === 'system' }" @click="settings.ttsEngine = 'system'">{{ t('tts.engineSystem') }}</button>
-          <button :class="{ active: settings.ttsEngine === 'cloud' }" :title="t('tts.engineCloudTitle')" @click="settings.ttsEngine = 'cloud'; resetEdgeFailure()">{{ t('tts.engineCloud') }}</button>
-          <button v-if="sapiPlatform()" :class="{ active: settings.ttsEngine === 'sapi' }" :title="t('tts.engineSapiTitle')" @click="settings.ttsEngine = 'sapi'; resetEdgeFailure()">{{ t('tts.engineSapi') }}</button>
-        </div>
-      </div>
       <div v-if="edgeAvailable() && settings.ttsEngine === 'edge'" class="tts-row">
         <label>{{ t('tts.voice') }}</label>
         <AppSelect v-model="settings.edgeVoice" class="input" :aria-label="t('tts.voice')">
@@ -3923,6 +3958,19 @@ onBeforeUnmount(() => {
         <button class="btn btn-sm" @click="toggleAheadCache">{{ aheadInfo.running ? t('tts.aheadStop') : t('tts.aheadStart') }}</button>
       </div>
       <p v-else-if="aheadOffered && aheadReady > 0" class="listen-ahead-ready" role="status">{{ t('tts.aheadReady', { n: aheadReady }) }}</p>
+      <!-- 提前缓存 N 章 (在线语音, 2026-12-29 用户要求): 不听的时候把后面 N 章合成好存进本地缓存, 之后从这里听不用等 -->
+      <div v-if="chapterAheadOffered && (ttsState === 'stopped' || chapterAheadRunning)" class="tts-row listen-ahead">
+        <template v-if="chapterAheadRunning">
+          <p role="status">{{ t('tts.aheadChaptersRunning', { done: chapterAheadDone, total: chapterAheadTotal }) }}</p>
+          <button class="btn btn-sm" @click="toggleChapterAhead">{{ t('tts.aheadStop') }}</button>
+        </template>
+        <template v-else>
+          <label for="tts-ahead-chapters">{{ t('tts.aheadChapters') }}</label>
+          <input id="tts-ahead-chapters" class="input tts-ahead-count" type="number" inputmode="numeric" :min="AHEAD_CHAPTERS_MIN" :max="AHEAD_CHAPTERS_MAX" step="1" :value="settings.ttsAheadChapters" :title="t('tts.aheadChaptersTitle')" @change="setAheadChapters">
+          <span class="tts-ahead-unit">{{ t('tts.aheadChaptersUnit') }}</span>
+          <button class="btn btn-sm" :title="t('tts.aheadChaptersTitle')" @click="toggleChapterAhead">{{ t('tts.aheadStart') }}</button>
+        </template>
+      </div>
       <p v-if="settings.ttsEngine !== 'cloud' || !edgeAvailable()" class="tts-hint">
         {{ !edgeAvailable() ? t('tts.hintSystem') : settings.ttsEngine === 'edge' ? t('tts.hintEdge') : settings.ttsEngine === 'qwen' ? t(!localVoiceReady() ? 'tts.hintQwenFallback' : localVoiceExperimental() ? 'tts.hintQwenQtts' : 'tts.hintQwen') : settings.ttsEngine === 'sapi' ? t('tts.hintSapi') : t('tts.hintSystem') }}
       </p>
@@ -4111,7 +4159,10 @@ onBeforeUnmount(() => {
 .reader-wallpaper { position: absolute; inset: 0; background: center / cover no-repeat; pointer-events: none; }
 .listen-ahead { display: flex; align-items: center; gap: var(--space-3); }
 .listen-ahead p { flex: 1; min-width: 0; margin: 0; color: var(--text-2); font-size: var(--fs-small); line-height: 1.5; }
+.tts-row.listen-ahead label { width: auto; }
 .listen-ahead .btn { flex-shrink: 0; }
+.tts-row.listen-ahead .tts-ahead-count { flex: 0 0 64px; width: 64px; text-align: center; }
+.listen-ahead .tts-ahead-unit { flex-shrink: 0; color: var(--text-2); font-size: 13px; }
 .listen-ahead-ready { margin: 0; color: var(--text-3); font-size: var(--fs-small); }
 .reader.partial-scan { --scan-row: var(--control-h); }
 .reader {

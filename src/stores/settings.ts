@@ -318,6 +318,8 @@ export interface SettingsState {
   qwenVoice: string
   /** 离线语音提前缓存多少分钟 (边播边合成, 远处的存在硬盘上; 2026-12-12 用户要求, 最多 1 小时) */
   offlineCacheMinutes: number
+  /** 在线语音「提前缓存」多少章 (2026-12-29 用户要求, 默认 5) */
+  ttsAheadChapters: number
   /** SAPI 5 语音的令牌 id, 空为系统默认 */
   sapiVoice: string
   /** API 语音服务商 */
@@ -500,6 +502,7 @@ const defaults: SettingsState = {
   edgeVoice: 'zh-TW-HsiaoChenNeural',
   qwenVoice: 'zh_female',
   offlineCacheMinutes: 5,
+  ttsAheadChapters: 5,
   sapiVoice: '',
   cloudTtsProvider: 'minimax',
   minimaxRegion: 'cn',

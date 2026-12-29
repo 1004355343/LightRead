@@ -3,6 +3,7 @@
  * 合成在 Rust 侧完成 (需要特定握手头), 此处负责调用与播放. 仅桌面版可用.
  */
 import { isTauri } from '../storage/types'
+import { getCachedSpeech, putCachedSpeech, speechCacheKey } from './ttsAudioCache'
 
 export interface EdgeVoice {
   id: string
@@ -56,16 +57,27 @@ export const edgeAvailable = () => isTauri()
 
 let currentAudio: { audio: HTMLAudioElement; cancel(): void; fail(error: unknown): void } | null = null
 
-/** 合成一段文本为 mp3 Blob (Rust 侧完成) */
+/**
+ * 合成一段文本为 mp3 Blob (Rust 侧完成).
+ * 先查本地朗读缓存 (提前缓存 / 之前听过): 同一音色、语速、文本直接命中, 不联网;
+ * 新合成的也写进缓存, 下次不用再等。
+ */
 export async function edgeSynthesize(text: string, voice: string, rate: number): Promise<Blob> {
-  const { invoke } = await import('@tauri-apps/api/core')
+  const name = voice || DEFAULT_EDGE_VOICE
   const ratePercent = Math.round((rate - 1) * 100)
+  const key = speechCacheKey(name, ratePercent, text)
+  const cached = await getCachedSpeech(key)
+  if (cached) return cached
+  const { invoke } = await import('@tauri-apps/api/core')
   const bytes = await invoke<ArrayBuffer>('edge_tts_synthesize', {
     text,
-    voice: voice || DEFAULT_EDGE_VOICE,
+    voice: name,
     ratePercent,
   })
-  return new Blob([bytes], { type: 'audio/mpeg' })
+  const blob = new Blob([bytes], { type: 'audio/mpeg' })
+  // 等写入完成再返回: 提前缓存做完立刻开始听时这一块已经在缓存里
+  await putCachedSpeech(key, blob)
+  return blob
 }
 
 /** 播放 mp3 Blob, 结束 / 被取消时 resolve */

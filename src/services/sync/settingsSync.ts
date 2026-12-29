@@ -101,6 +101,7 @@ export const SETTINGS_SYNC_SPEC: SettingsSpec = {
   qwenVoice: SYNC,
   /** 缓存占的是这台设备的硬盘 */
   offlineCacheMinutes: LOCAL,
+  ttsAheadChapters: LOCAL,
   /** SAPI 语音取决于这台 Windows 装了什么 */
   sapiVoice: LOCAL,
   /**
